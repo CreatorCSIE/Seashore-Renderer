@@ -18,6 +18,52 @@
 #include "matrix.h"
 #include "pixel.h"
 #include "raster.h"
+#include "texture.h"  // ★Seashore(Bug3): gl4es_texdata_copy_bpp
+
+// ★Seashore(Bug3): 编译态拷贝像素数据（单块分配 结构+数据，随 free_renderlist 一并释放），
+// 门条件与 2D 版一致，详见 texture.c 的 gl4es_texdata_copy_bpp 注释。
+static void push_glTexImage3D_copy(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height,
+                                   GLsizei depth, GLint border, GLenum format, GLenum type, const GLvoid* data,
+                                   GLint bpp) {
+    size_t head = (sizeof(glTexImage3D_PACKED) + 15) & ~(size_t)15;
+    char* block = (char*)malloc(head + (size_t)width * height * depth * bpp);
+    glTexImage3D_PACKED* packed_data = (glTexImage3D_PACKED*)block;
+    packed_data->format = glTexImage3D_FORMAT;
+    packed_data->func = gl4es_glTexImage3D;
+    packed_data->args.a1 = (GLenum)target;
+    packed_data->args.a2 = (GLint)level;
+    packed_data->args.a3 = (GLint)internalformat;
+    packed_data->args.a4 = (GLsizei)width;
+    packed_data->args.a5 = (GLsizei)height;
+    packed_data->args.a6 = (GLsizei)depth;
+    packed_data->args.a7 = (GLint)border;
+    packed_data->args.a8 = (GLenum)format;
+    packed_data->args.a9 = (GLenum)type;
+    packed_data->args.a10 = (GLvoid*)memcpy(block + head, data, (size_t)width * height * depth * bpp);
+    glPushCall((void*)packed_data);
+}
+
+static void push_glTexSubImage3D_copy(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset,
+                                      GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type,
+                                      const GLvoid* data, GLint bpp) {
+    size_t head = (sizeof(glTexSubImage3D_PACKED) + 15) & ~(size_t)15;
+    char* block = (char*)malloc(head + (size_t)width * height * depth * bpp);
+    glTexSubImage3D_PACKED* packed_data = (glTexSubImage3D_PACKED*)block;
+    packed_data->format = glTexSubImage3D_FORMAT;
+    packed_data->func = gl4es_glTexSubImage3D;
+    packed_data->args.a1 = (GLenum)target;
+    packed_data->args.a2 = (GLint)level;
+    packed_data->args.a3 = (GLint)xoffset;
+    packed_data->args.a4 = (GLint)yoffset;
+    packed_data->args.a5 = (GLint)zoffset;
+    packed_data->args.a6 = (GLsizei)width;
+    packed_data->args.a7 = (GLsizei)height;
+    packed_data->args.a8 = (GLsizei)depth;
+    packed_data->args.a9 = (GLenum)format;
+    packed_data->args.a10 = (GLenum)type;
+    packed_data->args.a11 = (GLvoid*)memcpy(block + head, data, (size_t)width * height * depth * bpp);
+    glPushCall((void*)packed_data);
+}
 
 typedef void(APIENTRY_GLES* glTexImage3D_PTR)(GLenum target, GLint level, GLint internalFormat, GLsizei width,
                                               GLsizei height, GLsizei depth, GLint border, GLenum format, GLenum type,
@@ -119,6 +165,16 @@ void APIENTRY_GL4ES gl4es_glTexImage3D(GLenum target, GLint level, GLint interna
     if (glstate->list.pending) {
         gl4es_flush();
     } else {
+        if (data && glstate->list.active) {
+            GLint bpp = gl4es_texdata_copy_bpp(width, format, type);
+            if (bpp) {  // ★Seashore(Bug3): 编译态拷贝像素，见 gl4es_texdata_copy_bpp
+                NewStage(glstate->list.active, STAGE_GLCALL);
+                push_glTexImage3D_copy(target, level, internalformat, width, height, depth, border, format, type, data,
+                                       bpp);
+                noerrorShim();
+                return;
+            }
+        }
         PUSH_IF_COMPILING(glTexImage3D);
     }
 
@@ -244,6 +300,16 @@ void APIENTRY_GL4ES gl4es_glTexSubImage3D(GLenum target, GLint level, GLint xoff
     if (glstate->list.pending) {
         gl4es_flush();
     } else {
+        if (data && glstate->list.active) {
+            GLint bpp = gl4es_texdata_copy_bpp(width, format, type);
+            if (bpp) {  // ★Seashore(Bug3): 编译态拷贝像素，见 gl4es_texdata_copy_bpp
+                NewStage(glstate->list.active, STAGE_GLCALL);
+                push_glTexSubImage3D_copy(target, level, xoffset, yoffset, zoffset, width, height, depth, format, type,
+                                          data, bpp);
+                noerrorShim();
+                return;
+            }
+        }
         PUSH_IF_COMPILING(glTexSubImage3D);
     }
 

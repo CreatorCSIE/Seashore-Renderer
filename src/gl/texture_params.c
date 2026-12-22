@@ -1,5 +1,6 @@
 #include "GLES3/gl32.h"
 #include "texture.h"
+#include <string.h>  // ★Seashore(Bug3): memcpy
 
 #include "../glx/hardext.h"
 #include "../glx/streaming.h"
@@ -312,6 +313,25 @@ void APIENTRY_GL4ES gl4es_glTexParameterfv(GLenum target, GLenum pname, const GL
     }
 
     if (!glstate->list.pending) {
+        if (glstate->list.active) {
+            // ★Seashore(Bug3): 编译态拷贝参数值。原 push_glTexParameterfv 宏只存调用方指针，
+            // 而标量入口(glTexParameteri/f)传的是栈上局部变量地址——出函数即悬垂，重放读到
+            // 垃圾值致 MIN/MAG_FILTER 永远落不了地（纹理停留在 gl4es 默认 mipmap 滤镜）。
+            // 单块分配 结构+数值，随 free_renderlist 的 free(calls[i]) 一并释放，重放零改动。
+            GLint n = (pname == GL_TEXTURE_BORDER_COLOR) ? 4 : 1;
+            size_t head = (sizeof(glTexParameterfv_PACKED) + 15) & ~(size_t)15;
+            char* block = (char*)malloc(head + (size_t)n * sizeof(GLfloat));
+            glTexParameterfv_PACKED* packed_data = (glTexParameterfv_PACKED*)block;
+            packed_data->format = glTexParameterfv_FORMAT;
+            packed_data->func = gl4es_glTexParameterfv;
+            packed_data->args.a1 = (GLenum)target;
+            packed_data->args.a2 = (GLenum)pname;
+            packed_data->args.a3 = (GLfloat*)memcpy(block + head, params, (size_t)n * sizeof(GLfloat));
+            NewStage(glstate->list.active, STAGE_GLCALL);
+            glPushCall((void*)packed_data);
+            noerrorShim();
+            return;
+        }
         PUSH_IF_COMPILING(glTexParameterfv);
     }
     noerrorShim();

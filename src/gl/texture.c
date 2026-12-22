@@ -1344,6 +1344,65 @@ GLenum minmag_float(GLenum filt) {
     }
 }
 
+// ★Seashore(Bug3): 真 GL 在列表编译时就复制像素数据；gl4es 只存裸指针，游戏若在
+// glNewList(GL_COMPILE) 内首次加载纹理（classic 边界 rock/water 等），源缓冲随 GC/复用
+// 变垃圾 → 每帧重放读悬垂指针 → 纹理糊斑/随机错纹。修复：packed 命令结构与像素拷贝
+// 同块分配（结构 16B 对齐头 + 紧随其后的数据），free_renderlist 的 free(calls[i]) 一并释放，
+// 重放路径（glPackedCall）零改动。
+// 门条件：仅在能安全紧拷贝时返回 bpp；PBO/unpack 行幅/skip/非默认对齐/压缩格式等
+// 拿不准的场景返回 0，调用方退回原 PUSH_IF_COMPILING 行为。
+GLint gl4es_texdata_copy_bpp(GLsizei width, GLenum format, GLenum type) {
+    if (glstate->vao->unpack) return 0;  // PBO：data 是偏移不是指针
+    if (glstate->texture.unpack_row_length || glstate->texture.unpack_skip_pixels ||
+        glstate->texture.unpack_skip_rows || glstate->texture.unpack_image_height)
+        return 0;  // 源行宽大于 width，紧拷贝会少读
+    if (glstate->texture.unpack_align > 4) return 0;  // 罕见，保守拒绝
+    GLint bpp = pixel_sizeof(format, type);
+    if (bpp <= 0) return 0;  // 压缩/未知格式
+    // ★Seashore(Bug3): align==1 行天然紧凑（MipMap.gluBuild2DMipmaps 的 level>=1 即此形态）；
+    // align>1 需行宽本就满足对齐才无填充。
+    if (glstate->texture.unpack_align > 1 && (GLsizei)width * bpp % glstate->texture.unpack_align) return 0;
+    return bpp;
+}
+
+static void push_glTexImage2D_copy(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height,
+                                   GLint border, GLenum format, GLenum type, const GLvoid* data, GLint bpp) {
+    size_t head = (sizeof(glTexImage2D_PACKED) + 15) & ~(size_t)15;
+    char* block = (char*)malloc(head + (size_t)width * height * bpp);
+    glTexImage2D_PACKED* packed_data = (glTexImage2D_PACKED*)block;
+    packed_data->format = glTexImage2D_FORMAT;
+    packed_data->func = gl4es_glTexImage2D;
+    packed_data->args.a1 = (GLenum)target;
+    packed_data->args.a2 = (GLint)level;
+    packed_data->args.a3 = (GLint)internalformat;
+    packed_data->args.a4 = (GLsizei)width;
+    packed_data->args.a5 = (GLsizei)height;
+    packed_data->args.a6 = (GLint)border;
+    packed_data->args.a7 = (GLenum)format;
+    packed_data->args.a8 = (GLenum)type;
+    packed_data->args.a9 = (GLvoid*)memcpy(block + head, data, (size_t)width * height * bpp);
+    glPushCall((void*)packed_data);
+}
+
+static void push_glTexSubImage2D_copy(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width,
+                                      GLsizei height, GLenum format, GLenum type, const GLvoid* data, GLint bpp) {
+    size_t head = (sizeof(glTexSubImage2D_PACKED) + 15) & ~(size_t)15;
+    char* block = (char*)malloc(head + (size_t)width * height * bpp);
+    glTexSubImage2D_PACKED* packed_data = (glTexSubImage2D_PACKED*)block;
+    packed_data->format = glTexSubImage2D_FORMAT;
+    packed_data->func = gl4es_glTexSubImage2D;
+    packed_data->args.a1 = (GLenum)target;
+    packed_data->args.a2 = (GLint)level;
+    packed_data->args.a3 = (GLint)xoffset;
+    packed_data->args.a4 = (GLint)yoffset;
+    packed_data->args.a5 = (GLsizei)width;
+    packed_data->args.a6 = (GLsizei)height;
+    packed_data->args.a7 = (GLenum)format;
+    packed_data->args.a8 = (GLenum)type;
+    packed_data->args.a9 = (GLvoid*)memcpy(block + head, data, (size_t)width * height * bpp);
+    glPushCall((void*)packed_data);
+}
+
 void APIENTRY_GL4ES gl4es_glTexImage2D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height,
                                        GLint border, GLenum format, GLenum type, const GLvoid* data) {
     DBG(DBGLOGD("glTexImage2D on target=%s with unpack_row_length(%i), size(%i,%i) and skip(%i,%i), "
@@ -1416,6 +1475,15 @@ void APIENTRY_GL4ES gl4es_glTexImage2D(GLenum target, GLint level, GLint interna
     if (glstate->list.pending) {
         gl4es_flush();
     } else {
+        if (data && glstate->list.active) {
+            GLint bpp = gl4es_texdata_copy_bpp(width, format, type);
+            if (bpp) {  // ★Seashore(Bug3): 编译态拷贝像素，见 gl4es_texdata_copy_bpp
+                NewStage(glstate->list.active, STAGE_GLCALL);
+                push_glTexImage2D_copy(target, level, internalformat, width, height, border, format, type, data, bpp);
+                noerrorShim();
+                return;
+            }
+        }
         PUSH_IF_COMPILING(glTexImage2D);
     }
 
@@ -2117,6 +2185,15 @@ void old_glTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffse
     if (glstate->list.pending) {
         gl4es_flush();
     } else {
+        if (data && glstate->list.active) {
+            GLint bpp = gl4es_texdata_copy_bpp(width, format, type);
+            if (bpp) {  // ★Seashore(Bug3): 编译态拷贝像素，见 gl4es_texdata_copy_bpp
+                NewStage(glstate->list.active, STAGE_GLCALL);
+                push_glTexSubImage2D_copy(target, level, xoffset, yoffset, width, height, format, type, data, bpp);
+                noerrorShim();
+                return;
+            }
+        }
         PUSH_IF_COMPILING(glTexSubImage2D);
     }
     realize_bound(glstate->texture.active, target);
@@ -2399,6 +2476,15 @@ void APIENTRY_GL4ES gl4es_glTexSubImage2D(GLenum target, GLint level, GLint xoff
     if (glstate->list.pending) {
         gl4es_flush();
     } else {
+        if (data && glstate->list.active) {
+            GLint bpp = gl4es_texdata_copy_bpp(width, format, type);
+            if (bpp) {  // ★Seashore(Bug3): 编译态拷贝像素，见 gl4es_texdata_copy_bpp
+                NewStage(glstate->list.active, STAGE_GLCALL);
+                push_glTexSubImage2D_copy(target, level, xoffset, yoffset, width, height, format, type, data, bpp);
+                noerrorShim();
+                return;
+            }
+        }
         PUSH_IF_COMPILING(glTexSubImage2D);
     }
 

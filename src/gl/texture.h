@@ -9,6 +9,9 @@ extern "C"
 #include "const.h"
 #include "gles.h"
 
+    // ★Seashore(Bug3): 列表编译态像素拷贝的可行性门（返回可紧拷贝的 bpp，0=退回裸指针记录）
+    GLint gl4es_texdata_copy_bpp(GLsizei width, GLenum format, GLenum type);
+
     void APIENTRY_GL4ES gl4es_glTexImage2D(GLenum target, GLint level, GLint internalFormat, GLsizei width,
                                            GLsizei height, GLint border, GLenum format, GLenum type,
                                            const GLvoid* data);
