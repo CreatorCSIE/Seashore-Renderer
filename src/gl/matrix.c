@@ -224,6 +224,9 @@ DBG(SHUT_LOGD("glLoadMatrix(%f, %f, %f, %f, %f, %f, %f...), list=%p\n", m[0], m[
 			NewStage(glstate->list.active, STAGE_MATRIX);
 			glstate->list.active->matrix_op = 1;
 			memcpy(glstate->list.active->matrix_val, m, 16*sizeof(GLfloat));
+			// ★Seashore(Bug8): 打上记录时刻的模式/TMU 归属（重放按归属落槽）
+			glstate->list.active->matrix_mode = glstate->matrix_mode;
+			glstate->list.active->matrix_tmu = glstate->texture.active;
 			return;
 		}
 	}
@@ -248,7 +251,11 @@ DBG(SHUT_LOGD("glMultMatrix(%f, %f, %f, %f, %f, %f, %f...), list=%p\n", m[0], m[
 	if (glstate->list.active) {
 		if(glstate->list.pending) gl4es_flush();
 		else {
-			if(glstate->list.active->stage == STAGE_MATRIX) {
+			// ★Seashore(Bug8): 累积仅在归属一致时进行；模式/TMU 已切换而 stage 未闭合
+			// （如 glMatrixMode 走早退/旁路），强制开新 stage，杜绝跨模式混进同一 matrix_val
+			if (glstate->list.active->stage == STAGE_MATRIX && glstate->list.active->matrix_op
+			 && glstate->list.active->matrix_mode == glstate->matrix_mode
+			 && glstate->list.active->matrix_tmu == glstate->texture.active) {
 				// multiply the matrix mith the current one....
 				matrix_mul(glstate->list.active->matrix_val, m, glstate->list.active->matrix_val);
 				return;
@@ -256,6 +263,8 @@ DBG(SHUT_LOGD("glMultMatrix(%f, %f, %f, %f, %f, %f, %f...), list=%p\n", m[0], m[
 			NewStage(glstate->list.active, STAGE_MATRIX);
 			glstate->list.active->matrix_op = 2;
 			memcpy(glstate->list.active->matrix_val, m, 16*sizeof(GLfloat));
+			glstate->list.active->matrix_mode = glstate->matrix_mode;
+			glstate->list.active->matrix_tmu = glstate->texture.active;
 			return;
 		}
 	}
@@ -285,6 +294,9 @@ DBG(SHUT_LOGD("glLoadIdentity(), list=%p\n", glstate->list.active);)
 			NewStage(glstate->list.active, STAGE_MATRIX);
 			glstate->list.active->matrix_op = 1;
 			set_identity(glstate->list.active->matrix_val);
+			// ★Seashore(Bug8): 归属打标，同 glLoadMatrixf
+			glstate->list.active->matrix_mode = glstate->matrix_mode;
+			glstate->list.active->matrix_tmu = glstate->texture.active;
 			return;
 		}
 	}

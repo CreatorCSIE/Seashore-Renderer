@@ -206,6 +206,8 @@ typedef struct _renderlist_t {
     
     int     matrix_op;
     GLfloat matrix_val[16];
+    GLint   matrix_mode;  // ★Seashore(Bug8): 记录时刻的 matrix_mode / active TMU 归属，
+    GLenum  matrix_tmu;   //   重放按归属落槽并复原，杜绝跨模式/跨TMU污染（fluff texmat 案）
     
     int     fog_op;
     GLfloat fog_val[4];

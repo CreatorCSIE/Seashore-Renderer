@@ -426,6 +426,16 @@ void draw_renderlist(renderlist_t *list) {
             }
         }
         if (list->matrix_op) {
+            // ★Seashore(Bug8): 按记录时刻的模式/TMU 归属落槽（原实现按重放时刻活状态，
+            // 跨模式/跨TMU 的 stage 交错会把累积矩阵落进错误矩阵栈），应用后复原现场。
+            GLint saved_mode = glstate->matrix_mode;
+            GLenum saved_tmu = (GLenum)glstate->texture.active;
+            GLboolean need_mode = (list->matrix_mode && list->matrix_mode != saved_mode);
+            GLboolean need_tmu = (list->matrix_mode == GL_TEXTURE && list->matrix_tmu != saved_tmu);
+            if (need_mode)
+                gl4es_glMatrixMode((GLenum)list->matrix_mode);
+            if (need_tmu)
+                gl4es_glActiveTexture((GLenum)(GL_TEXTURE0 + list->matrix_tmu));
             switch (list->matrix_op) {
                 case 1: // load
                     gl4es_glLoadMatrixf(list->matrix_val);
@@ -434,6 +444,10 @@ void draw_renderlist(renderlist_t *list) {
                     gl4es_glMultMatrixf(list->matrix_val);
                     break;
             }
+            if (need_tmu)
+                gl4es_glActiveTexture((GLenum)(GL_TEXTURE0 + saved_tmu));
+            if (need_mode)
+                gl4es_glMatrixMode((GLenum)saved_mode);
         }
         if (list->set_tmu) {
             gl4es_glActiveTexture(GL_TEXTURE0+list->tmu);

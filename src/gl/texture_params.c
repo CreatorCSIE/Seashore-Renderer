@@ -666,6 +666,11 @@ void APIENTRY_GL4ES gl4es_glActiveTexture(GLenum texture) {
     } else if (glstate->list.active) {
         NewStage(glstate->list.active, STAGE_ACTIVETEX);
         rlActiveTexture(glstate->list.active, texture);
+        // ★Seashore(Bug8): 批记录期同步推进逻辑 active 单元（GL 客户端态即时语义）。
+        // 否则 glMultMatrixf 的 texmat 归属打标读到滞后 TMU，云段 texmat 被重放进错误单元
+        // （fluff/TMU1 texmat 永不更新 → 图案错位反弹残留的直因）。
+        if (tmu >= 0 && tmu < hardext.maxtex)
+            glstate->texture.active = tmu;
         return;
     }
 

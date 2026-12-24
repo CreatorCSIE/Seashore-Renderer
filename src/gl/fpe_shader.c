@@ -625,10 +625,13 @@ const char* const* fpe_VertexShader(shaderconv_need_t* need, fpe_state_t* state)
     }
     // calculate texture coordinates
     if (comments) ShadAppend("// texturing\n");
-    if (texgens) ShadAppend("vec4 tmp_tcoor;\n");
+    // ★Seashore(Bug8): FPE 着色器头被 shaderconv 注入 precision mediump float(wanthighp=!fpeShader),
+    // 无限定局部变量落 mediump/fp16。云 texmat 平移列≈512 时 fp16 ulp=0.5, tmp_tex 存储即量化
+    // → fluff UV 半纹理级跳动(0618 fancy 云错位反弹)。钉 highp(顶点侧 highp 恒可用)。
+    if (texgens) ShadAppend("highp vec4 tmp_tcoor;\n");
     int spheremap = 0;
     int reflectmap = 0;
-    if (texmats) ShadAppend("vec4 tmp_tex;\n");
+    if (texmats) ShadAppend("highp vec4 tmp_tex;\n");
     for (int i = 0; i < hardext.maxtex; i++) {
         int t = state->texture[i].textype;
         if (need && (need->need_texs & (1 << i)) && t == 0) t = 1;
